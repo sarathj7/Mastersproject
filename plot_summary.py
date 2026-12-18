@@ -59,7 +59,7 @@ MAIN_SERIES = [("task1", "Task 1: vehicles, own encoder", BLUE),
 
 
 def _vs_alpha(rows, metric, ylabel, path, series=MAIN_SERIES, refs=()):
-    """refs: list of (value, label) drawn as dashed reference lines."""
+    """refs: list of (value, label[, show_value]) drawn as dashed reference lines."""
     tasks = {t for t, _, _ in series}
     rows = [r for r in rows if r["task"] in tasks and r["alpha"] != "none"]
     alphas = sorted({r["alpha"] for r in rows}, key=float)
@@ -71,9 +71,11 @@ def _vs_alpha(rows, metric, ylabel, path, series=MAIN_SERIES, refs=()):
         xs = [i for i, a in enumerate(alphas) if a in pts]
         if xs:
             ax.plot(xs, [pts[alphas[i]] for i in xs], "-o", color=color, label=label)
-    for value, text in refs:
+    for ref in refs:
+        value, text = ref[0], ref[1]
+        label = text if (len(ref) > 2 and not ref[2]) else f"{text}: {value:.3g}"
         ax.axhline(value, color=MUTED, linestyle=(0, (6, 4)), linewidth=1.5)
-        ax.annotate(f"{text}: {value:.3g}", (len(alphas) - 1, value), xytext=(0, 3),
+        ax.annotate(label, (len(alphas) - 1, value), xytext=(0, 3),
                     textcoords="offset points", color=MUTED, ha="right", va="bottom",
                     fontsize=8)
     _alpha_axis(ax, alphas)
@@ -118,34 +120,52 @@ def plot_summary(results_dir, out):
     _vs_alpha(gap_rows, "gap", "Train − test accuracy (percentage points)",
               os.path.join(out, "overfitting_gap_vs_alpha.png"))
 
-    # transfer gain: (Task 2 - lower) / (upper - lower), per alpha and metric
+    # Transfer gain for classification: (Task 2 - lower) / (ceiling - lower).
+    # The ceiling is ONE fixed value: the best animal accuracy that an encoder trained
+    # on animals reaches at ANY alpha. A same-alpha ceiling is not usable, because at
+    # alpha >= 0.99 the animal-trained encoder itself collapses (it no longer learns
+    # classification), which made the ratio exceed 100 %.
+    # Reconstruction is reported as absolute numbers only: Task 2 and the upper bound
+    # reconstruct equally well, and at alpha = 0 both are below the random encoder,
+    # so a ratio would be meaningless there.
     if not lower:
         return
+    uppers = [r for r in test if r["task"] == "upper_animal"]
+    if not uppers:
+        return
+    best_up = max(uppers, key=lambda r: float(r["accuracy"]))
+    ceiling, ceiling_alpha = float(best_up["accuracy"]), best_up["alpha"]
+    lo = float(lower["accuracy"])
     transfer = []
     for a in sorted({r["alpha"] for r in test if r["task"] == "task2"}, key=float):
         t2, up = _get(rows, "task2", "test", a), _get(rows, "upper_animal", "test", a)
-        if not up:
-            continue
-        row = {"task": "transfer", "alpha": a}
-        for m in ("accuracy", "psnr", "ssim"):
-            lo, mid, hi = float(lower[m]), float(t2[m]), float(up[m])
-            row[f"{m}_lower"], row[f"{m}_task2"], row[f"{m}_upper"] = lo, mid, hi
-            row[f"{m}_gain"] = (mid - lo) / (hi - lo) if abs(hi - lo) > 1e-9 else float("nan")
-        transfer.append(row)
-    if not transfer:
-        return
+        mid = float(t2["accuracy"])
+        transfer.append({
+            "alpha": a,
+            "lower_random_acc": lo,
+            "task2_acc": mid,
+            "upper_same_alpha_acc": float(up["accuracy"]) if up else float("nan"),
+            "ceiling_acc": ceiling,
+            "ceiling_from_alpha": ceiling_alpha,
+            "gap_closed_percent": 100 * (mid - lo) / (ceiling - lo),
+            "task2_psnr": float(t2["psnr"]),
+            "upper_same_alpha_psnr": float(up["psnr"]) if up else float("nan"),
+            "task2_ssim": float(t2["ssim"]),
+            "upper_same_alpha_ssim": float(up["ssim"]) if up else float("nan"),
+        })
     with open(os.path.join(results_dir, "transfer_summary.csv"), "w", newline="",
               encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(transfer[0].keys()))
         w.writeheader()
         w.writerows(transfer)
     series = [("transfer", "Task 2 classification accuracy", BLUE)]
-    acc_rows = [{"task": "transfer", "alpha": r["alpha"], "v": 100 * r["accuracy_gain"]}
+    acc_rows = [{"task": "transfer", "alpha": r["alpha"], "v": r["gap_closed_percent"]}
                 for r in transfer]
-    _vs_alpha(acc_rows, "v", "Gap closed by transferred encoder (%)",
+    _vs_alpha(acc_rows, "v", "Gap closed by vehicle encoder (%)",
               os.path.join(out, "transfer_gain_vs_alpha.png"), series=series,
-              refs=[(0.0, "lower bound: random frozen encoder"),
-                    (100.0, "upper bound: encoder trained on animals")])
+              refs=[(0.0, f"lower: random frozen encoder ({lo:.1f} %)", False),
+                    (100.0, f"upper: best animal-trained encoder, α = {ceiling_alpha} "
+                            f"({ceiling:.1f} %)", False)])
 
 
 def plot_decoder_comparison(results_dir, out):
