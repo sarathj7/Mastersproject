@@ -25,6 +25,15 @@ Reconstruction in Multi-View Scenarios* (IEEE WCL 2026, Uni Bremen).
   objectives do not depend on α (paper eq. 7), so α enters only through *which* Task 1
   encoder is used.
 
+**Reference baselines for Task 2** – to measure *how much* the transferred encoder helps:
+* **Lower bound** – a random, untrained encoder, frozen; only the animal decoders are trained.
+* **Upper bound** – an encoder trained directly on animals with the same α (same procedure as
+  Task 1, phase A + B), i.e. the animal task is *not* unseen.
+* `transfer_gain_vs_alpha.png` shows `(Task 2 − lower) / (upper − lower)`: 0 % = no better than a
+  random encoder, 100 % = as good as an encoder trained on animals. This answers the project
+  question of how much the vehicle-trained encoder (and its reconstruction weight α) helps for an
+  unseen task.
+
 **Decoder comparison** – for each α, the vehicle decoder and the animal decoder
 reconstruct both test sets from the same encoder output and the same noise realisation.
 
@@ -78,7 +87,9 @@ up** (keep the code on GitHub and copy results back regularly).
    sbatch --time=0-00:20:00 --wrap="source ~/.bashrc; conda activate semantic_comm; python -u run_all.py --smoke" \
           -p wiss --gres=gpu -c 4 --mem=16G -o outputs/smoke-%j.out -e error_messages/smoke-%j.err
    ```
-4. Full run: `sbatch slurm_job.sh` — one job that runs all 12 α values one after another.
+4. Full run: `sbatch slurm_job.sh` — one job: Task 1 + Task 2 + comparison for all 12 α values,
+   then the lower and upper bound baselines. The main results are saved and plotted before the
+   baselines start, so they are safe even if the baselines hit the time limit.
    If it stops at the time limit, finished α values are kept; run only the missing ones with
    `sbatch --export=ALL,ALPHAS="0.9 0.95 0.99 1.0" slurm_job.sh`.
 5. Monitor / stop: `squeue -u $USER`, `tail -f outputs/myjob-*.out`, `scancel JOBID`.
@@ -99,6 +110,7 @@ Useful options (`python run_all.py --help` lists all):
 python run_all.py --alphas 0.75 0.9            # selected alphas only
 python run_all.py --steps task2 compare plots  # rerun Task 2 using existing Task 1 checkpoints
 python run_all.py --steps plots                # redraw figures only
+python run_all.py --steps lower upper plots    # only the reference baselines
 python run_all.py --beta 0                     # MSE-only reconstruction loss
 ```
 
@@ -112,6 +124,8 @@ If allowed, submit separate jobs with different `ALPHAS`; they share `results/su
 * `results/summary.csv` – accuracy, CE, MSE, PSNR, SSIM on train / val / test for each task and α
 * `results/history_task{1,2}_alpha_X.csv` – per-epoch train and validation values
 * `results/decoder_comparison.csv`
+* `results/transfer_summary.csv` – lower bound, Task 2, upper bound and gap closed, per α
+* `checkpoints/upper_animal_trained_alpha_X.pt`, `checkpoints/lower_random_encoder.pt`
 * `results/plots/` – summary figures and train/validation curves
 * `results/train_log.txt`
 

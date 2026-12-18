@@ -37,7 +37,8 @@ def upsert_rows(path, rows, key_fields):
 
 
 def _ckpt(cfg, task, alpha):
-    name = "task1_vehicle" if task == "task1" else "task2_animal"
+    name = {"task1": "task1_vehicle", "task2": "task2_animal",
+            "upper_animal": "upper_animal_trained"}[task]
     return os.path.join(cfg.checkpoint_dir, f"{name}_alpha_{alpha_tag(alpha)}.pt")
 
 
@@ -51,32 +52,74 @@ def _final_metrics(model, loaders, device, cfg, task, alpha, epochs_used):
     return rows
 
 
-# ----------------------------------------------------------------------- task 1
-def run_task1(cfg, alpha, device, log, limit=None):
-    loaders, sizes = make_loaders(cfg, "vehicle", limit)
-    log(f"Task 1 (vehicles) alpha={alpha} | sizes {sizes}")
+# ------------------------------------------------- end-to-end (phase A + B)
+def _train_end_to_end(cfg, alpha, device, log, limit, kind, num_classes, task, label):
+    """Phase A: joint training of encoders + both decoders with alpha.
+    Phase B: encoders frozen, each decoder trained on its own full loss (paper, Sec. IV)."""
+    loaders, sizes = make_loaders(cfg, kind, limit)
+    log(f"{label} alpha={alpha} | sizes {sizes}")
     torch.manual_seed(cfg.seed)
-    model = SemanticCommModel(cfg, num_classes=4).to(device)
+    model = SemanticCommModel(cfg, num_classes=num_classes).to(device)
 
-    # Phase A: joint training with alpha (encoders learn what to transmit)
     hist = train_phase(model, loaders, device, cfg, alpha, "joint",
-                       cfg.epochs_task1_joint, "A_joint", "task1", log)
-    # Phase B: freeze encoders, train each decoder fully (paper, Sec. IV)
+                       cfg.epochs_task1_joint, "A_joint", task, log)
     model.freeze_encoders()
     hist += train_phase(model, loaders, device, cfg, alpha, "decoders",
-                        cfg.epochs_task1_decoders, "B_decoders", "task1", log)
+                        cfg.epochs_task1_decoders, "B_decoders", task, log)
 
     epochs_used = {"epochs_A": sum(r["phase"] == "A_joint" for r in hist),
                    "epochs_B": sum(r["phase"] == "B_decoders" for r in hist)}
-    summary = _final_metrics(model, loaders, device, cfg, "task1", alpha, epochs_used)
-    write_rows(os.path.join(cfg.results_dir, f"history_task1_alpha_{alpha_tag(alpha)}.csv"), hist)
+    summary = _final_metrics(model, loaders, device, cfg, task, alpha, epochs_used)
+    write_rows(os.path.join(cfg.results_dir, f"history_{task}_alpha_{alpha_tag(alpha)}.csv"), hist)
     upsert_rows(os.path.join(cfg.results_dir, "summary.csv"), summary, ["task", "alpha", "split"])
     os.makedirs(cfg.checkpoint_dir, exist_ok=True)
     torch.save({"model_state_dict": model.state_dict(), "alpha": alpha,
-                "config": vars(cfg), "num_classes": 4, "summary": summary},
-               _ckpt(cfg, "task1", alpha))
+                "config": vars(cfg), "num_classes": num_classes, "summary": summary},
+               _ckpt(cfg, task, alpha))
     test = [r for r in summary if r["split"] == "test"][0]
-    log(f"Task 1 alpha={alpha} TEST: acc {test['accuracy']:.2f}% PSNR {test['psnr']:.2f} dB "
+    log(f"{label} alpha={alpha} TEST: acc {test['accuracy']:.2f}% PSNR {test['psnr']:.2f} dB "
+        f"SSIM {test['ssim']:.3f}")
+    return summary
+
+
+# ----------------------------------------------------------------------- task 1
+def run_task1(cfg, alpha, device, log, limit=None):
+    return _train_end_to_end(cfg, alpha, device, log, limit, "vehicle", 4, "task1",
+                             "Task 1 (vehicles)")
+
+
+# ------------------------------------------------------------------ baselines
+def run_upper_bound(cfg, alpha, device, log, limit=None):
+    """UPPER reference for Task 2: encoder trained directly on animals with the same
+    alpha (the task is NOT unseen). Same procedure as Task 1, but on animal data."""
+    return _train_end_to_end(cfg, alpha, device, log, limit, "animal", 6, "upper_animal",
+                             "Upper bound (encoder trained on animals)")
+
+
+def run_lower_bound(cfg, device, log, limit=None):
+    """LOWER reference for Task 2: randomly initialised, untrained encoder, frozen.
+    Only the animal decoders are trained. Alpha plays no role (no encoder training)."""
+    loaders, sizes = make_loaders(cfg, "animal", limit)
+    log(f"Lower bound (random frozen encoder) | sizes {sizes}")
+    torch.manual_seed(cfg.seed + 3000)
+    model = SemanticCommModel(cfg, num_classes=6).to(device)
+    model.freeze_encoders()
+    hist = train_phase(model, loaders, device, cfg, 0.0, "decoders",
+                       cfg.epochs_task2, "decoders", "lower_random", log)
+    summary = _final_metrics(model, loaders, device, cfg, "lower_random", 0.0,
+                             {"epochs_A": 0, "epochs_B": len(hist)})
+    for r in summary:
+        r["alpha"] = "none"
+    for r in hist:
+        r["alpha"] = "none"
+    write_rows(os.path.join(cfg.results_dir, "history_lower_random.csv"), hist)
+    upsert_rows(os.path.join(cfg.results_dir, "summary.csv"), summary, ["task", "alpha", "split"])
+    os.makedirs(cfg.checkpoint_dir, exist_ok=True)
+    torch.save({"model_state_dict": model.state_dict(), "config": vars(cfg),
+                "num_classes": 6, "summary": summary},
+               os.path.join(cfg.checkpoint_dir, "lower_random_encoder.pt"))
+    test = [r for r in summary if r["split"] == "test"][0]
+    log(f"Lower bound TEST: acc {test['accuracy']:.2f}% PSNR {test['psnr']:.2f} dB "
         f"SSIM {test['ssim']:.3f}")
     return summary
 

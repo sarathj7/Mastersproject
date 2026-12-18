@@ -4,6 +4,9 @@
   results/plots/psnr_vs_alpha.png          test PSNR
   results/plots/ssim_vs_alpha.png          test SSIM
   results/plots/overfitting_gap_vs_alpha.png   train - test accuracy (overfitting analysis)
+  results/plots/transfer_gain_vs_alpha.png  share of the gap between lower and upper
+                                            bound that the transferred encoder closes
+  results/transfer_summary.csv              the numbers behind that plot
   results/plots/decoder_comparison_*.png   vehicle decoder vs animal decoder on both test sets
   results/plots/curves_task{1,2}_alpha_X.png   train vs validation curves per alpha
 
@@ -18,7 +21,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-BLUE, ORANGE = "#257de0", "#f47230"          # validated categorical slots 1 and 2
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"   # validated categorical slots 1-3
 TEXT, MUTED, GRID, AXIS = "#1f1f1f", "#6b6b6b", "#e7e7e7", "#c2c2c2"
 
 plt.rcParams.update({
@@ -50,25 +53,41 @@ def _alpha_axis(ax, alphas):
     ax.set_xlabel("α  (0 = classification only, 1 = reconstruction only)")
 
 
-def _vs_alpha(rows, metric, ylabel, path, chance=None, series=None):
-    series = series or [("task1", "Task 1: vehicles (4 classes)", BLUE),
-                        ("task2", "Task 2: animals (6 classes), frozen Task 1 encoder", ORANGE)]
+MAIN_SERIES = [("task1", "Task 1: vehicles, own encoder", BLUE),
+               ("task2", "Task 2: animals, frozen vehicle encoder (transfer)", ORANGE),
+               ("upper_animal", "Upper bound: animals, encoder trained on animals", AQUA)]
+
+
+def _vs_alpha(rows, metric, ylabel, path, series=MAIN_SERIES, refs=()):
+    """refs: list of (value, label) drawn as dashed reference lines."""
+    tasks = {t for t, _, _ in series}
+    rows = [r for r in rows if r["task"] in tasks and r["alpha"] != "none"]
     alphas = sorted({r["alpha"] for r in rows}, key=float)
     if not alphas:
         return
-    fig, ax = plt.subplots(figsize=(7, 4))
+    fig, ax = plt.subplots(figsize=(7.5, 4.2 + (0.6 if len(series) > 1 else 0)))
     for task, label, color in series:
         pts = {r["alpha"]: float(r[metric]) for r in rows if r["task"] == task}
         xs = [i for i, a in enumerate(alphas) if a in pts]
-        ax.plot(xs, [pts[alphas[i]] for i in xs], "-o", color=color, label=label)
-    if chance:
-        for value, text, color in chance:
-            ax.axhline(value, color=color, linestyle=":", linewidth=1.2)
-            ax.text(len(alphas) - 1, value, text, color=MUTED, ha="right", va="bottom", fontsize=8)
+        if xs:
+            ax.plot(xs, [pts[alphas[i]] for i in xs], "-o", color=color, label=label)
+    for value, text in refs:
+        ax.axhline(value, color=MUTED, linestyle=(0, (6, 4)), linewidth=1.5)
+        ax.annotate(f"{text}: {value:.3g}", (len(alphas) - 1, value), xytext=(0, 3),
+                    textcoords="offset points", color=MUTED, ha="right", va="bottom",
+                    fontsize=8)
     _alpha_axis(ax, alphas)
     ax.set_ylabel(ylabel)
-    ax.legend(loc="best")
+    if len(series) > 1:
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.28), ncol=1, fontsize=8)
     _save(fig, path)
+
+
+def _get(rows, task, split, alpha=None):
+    for r in rows:
+        if r["task"] == task and r["split"] == split and (alpha is None or r["alpha"] == alpha):
+            return r
+    return None
 
 
 def plot_summary(results_dir, out):
@@ -77,23 +96,56 @@ def plot_summary(results_dir, out):
     if not test:
         print("No summary.csv yet.")
         return
-    _vs_alpha(test, "accuracy", "Test classification accuracy (%)",
-              os.path.join(out, "accuracy_vs_alpha.png"),
-              chance=[(25.0, "chance, 4 classes", BLUE), (100 / 6, "chance, 6 classes", ORANGE)])
-    _vs_alpha(test, "psnr", "Test PSNR (dB)", os.path.join(out, "psnr_vs_alpha.png"))
-    _vs_alpha(test, "ssim", "Test SSIM", os.path.join(out, "ssim_vs_alpha.png"))
+    lower = _get(rows, "lower_random", "test")
 
-    # overfitting: train accuracy minus test accuracy, per task
+    acc_refs = [(25.0, "chance, 4 vehicle classes"), (100 / 6, "chance, 6 animal classes")]
+    if lower:
+        acc_refs.append((float(lower["accuracy"]), "lower bound (random frozen encoder), animals"))
+    _vs_alpha(test, "accuracy", "Test classification accuracy (%)",
+              os.path.join(out, "accuracy_vs_alpha.png"), refs=acc_refs)
+    for metric, ylabel in (("psnr", "Test PSNR (dB)"), ("ssim", "Test SSIM")):
+        refs = [(float(lower[metric]), "lower bound (random encoder), animals")] if lower else []
+        _vs_alpha(test, metric, ylabel, os.path.join(out, f"{metric}_vs_alpha.png"), refs=refs)
+
+    # overfitting: train accuracy minus test accuracy
     gap_rows = []
-    for task in ("task1", "task2"):
+    for task in ("task1", "task2", "upper_animal"):
         for a in {r["alpha"] for r in rows if r["task"] == task}:
-            tr = [r for r in rows if r["task"] == task and r["alpha"] == a and r["split"] == "train"]
-            te = [r for r in rows if r["task"] == task and r["alpha"] == a and r["split"] == "test"]
+            tr, te = _get(rows, task, "train", a), _get(rows, task, "test", a)
             if tr and te:
                 gap_rows.append({"task": task, "alpha": a,
-                                 "gap": float(tr[0]["accuracy"]) - float(te[0]["accuracy"])})
+                                 "gap": float(tr["accuracy"]) - float(te["accuracy"])})
     _vs_alpha(gap_rows, "gap", "Train − test accuracy (percentage points)",
               os.path.join(out, "overfitting_gap_vs_alpha.png"))
+
+    # transfer gain: (Task 2 - lower) / (upper - lower), per alpha and metric
+    if not lower:
+        return
+    transfer = []
+    for a in sorted({r["alpha"] for r in test if r["task"] == "task2"}, key=float):
+        t2, up = _get(rows, "task2", "test", a), _get(rows, "upper_animal", "test", a)
+        if not up:
+            continue
+        row = {"task": "transfer", "alpha": a}
+        for m in ("accuracy", "psnr", "ssim"):
+            lo, mid, hi = float(lower[m]), float(t2[m]), float(up[m])
+            row[f"{m}_lower"], row[f"{m}_task2"], row[f"{m}_upper"] = lo, mid, hi
+            row[f"{m}_gain"] = (mid - lo) / (hi - lo) if abs(hi - lo) > 1e-9 else float("nan")
+        transfer.append(row)
+    if not transfer:
+        return
+    with open(os.path.join(results_dir, "transfer_summary.csv"), "w", newline="",
+              encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(transfer[0].keys()))
+        w.writeheader()
+        w.writerows(transfer)
+    series = [("transfer", "Task 2 classification accuracy", BLUE)]
+    acc_rows = [{"task": "transfer", "alpha": r["alpha"], "v": 100 * r["accuracy_gain"]}
+                for r in transfer]
+    _vs_alpha(acc_rows, "v", "Gap closed by transferred encoder (%)",
+              os.path.join(out, "transfer_gain_vs_alpha.png"), series=series,
+              refs=[(0.0, "lower bound: random frozen encoder"),
+                    (100.0, "upper bound: encoder trained on animals")])
 
 
 def plot_decoder_comparison(results_dir, out):
@@ -117,7 +169,7 @@ def plot_decoder_comparison(results_dir, out):
 
 
 def plot_curves(results_dir, out):
-    for path in sorted(glob.glob(os.path.join(results_dir, "history_task*_alpha_*.csv"))):
+    for path in sorted(glob.glob(os.path.join(results_dir, "history_*.csv"))):
         rows = _read(path)
         if not rows:
             continue
@@ -137,8 +189,13 @@ def plot_curves(results_dir, out):
             ax.set_xlabel("Epoch")
             ax.set_ylabel(ylabel)
         axes[0].legend(loc="best")
-        fig.suptitle(f"{rows[0]['task'].replace('task', 'Task ')}, α = {rows[0]['alpha']}",
-                     color=TEXT, fontsize=11)
+        names = {"task1": "Task 1 (vehicles)", "task2": "Task 2 (animals, transferred encoder)",
+                 "upper_animal": "Upper bound (encoder trained on animals)",
+                 "lower_random": "Lower bound (random frozen encoder)"}
+        title = names.get(rows[0]["task"], rows[0]["task"])
+        if rows[0]["alpha"] != "none":
+            title += f", α = {rows[0]['alpha']}"
+        fig.suptitle(title, color=TEXT, fontsize=11)
         _save(fig, os.path.join(out, name + ".png"))
 
 
