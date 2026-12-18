@@ -83,9 +83,12 @@ def make_loaders(cfg, kind, limit=None):
     if limit:
         splits = {k: (x[:limit], y[:limit]) for k, (x, y) in splits.items()}
 
+    # The images are already one tensor in memory, so worker processes are not needed.
+    # Workers are never kept alive between calls (persistent_workers=False): kept-alive
+    # workers from every alpha/task piled up and hit "Too many open files" on the server.
     pin = torch.cuda.is_available()
     common = dict(batch_size=cfg.batch_size, num_workers=cfg.num_workers,
-                  pin_memory=pin, persistent_workers=cfg.num_workers > 0)
+                  pin_memory=pin, persistent_workers=False)
     loaders = {
         "train": DataLoader(TensorDataset(*splits["train"]), shuffle=True,
                             drop_last=True, **common),

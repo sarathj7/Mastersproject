@@ -39,7 +39,7 @@ class Config:
     patience: int = 20                   # early stopping on the validation set
 
     # ---- misc --------------------------------------------------------------
-    num_workers: int = 2
+    num_workers: int = 0                 # data is in memory; >0 only adds processes
     seed: int = 42
     eval_noise_seed: int = 1234          # fixed AWGN realisation for val/test
 

@@ -133,7 +133,7 @@ def run_task2(cfg, alpha, device, log, limit=None):
     log(f"Task 2 (animals) alpha={alpha} | encoder from {path1} | sizes {sizes}")
     torch.manual_seed(cfg.seed + 1000)
     model = SemanticCommModel(cfg, num_classes=6).to(device)
-    state1 = torch.load(path1, map_location=device)["model_state_dict"]
+    state1 = torch.load(path1, map_location=device, weights_only=True)["model_state_dict"]
     model.encoders.load_state_dict(
         {k[len("encoders."):]: v for k, v in state1.items() if k.startswith("encoders.")},
         strict=True)
@@ -169,9 +169,9 @@ def compare_decoders(cfg, alpha, device, log, limit=None):
     from losses import ssim_per_image
 
     m1 = SemanticCommModel(cfg, 4).to(device)
-    m1.load_state_dict(torch.load(_ckpt(cfg, "task1", alpha), map_location=device)["model_state_dict"])
+    m1.load_state_dict(torch.load(_ckpt(cfg, "task1", alpha), map_location=device, weights_only=True)["model_state_dict"])
     m2 = SemanticCommModel(cfg, 6).to(device)
-    m2.load_state_dict(torch.load(_ckpt(cfg, "task2", alpha), map_location=device)["model_state_dict"])
+    m2.load_state_dict(torch.load(_ckpt(cfg, "task2", alpha), map_location=device, weights_only=True)["model_state_dict"])
     m1.eval(); m2.eval()
     rows = []
     for kind in ("vehicle", "animal"):
