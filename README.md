@@ -111,6 +111,7 @@ python run_all.py --alphas 0.75 0.9            # selected alphas only
 python run_all.py --steps task2 compare plots  # rerun Task 2 using existing Task 1 checkpoints
 python run_all.py --steps plots                # redraw figures only
 python run_all.py --steps lower upper plots    # only the reference baselines
+python plot_examples.py                        # example images: original vs reconstructed for α 0, 0.3, 0.75, 1
 python run_all.py --beta 0                     # MSE-only reconstruction loss
 ```
 
