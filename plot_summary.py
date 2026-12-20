@@ -4,6 +4,8 @@
   results/plots/psnr_vs_alpha.png          test PSNR
   results/plots/ssim_vs_alpha.png          test SSIM
   results/plots/overfitting_gap_vs_alpha.png   train - test accuracy (overfitting analysis)
+  results/plots/classification_accuracy_train_test.png  train and test accuracy of
+                                            every task in one figure
   results/plots/transfer_gain_vs_alpha.png  share of the gap between lower and upper
                                             bound that the transferred encoder closes
   results/transfer_summary.csv              the numbers behind that plot
@@ -168,6 +170,44 @@ def plot_summary(results_dir, out):
                             f"({ceiling:.1f} %)", False)])
 
 
+def plot_accuracy_train_test(results_dir, out):
+    """One figure with all classification accuracies: solid lines = test,
+    dashed lines = train (clean images, no augmentation or dropout), so the
+    level and the overfitting gap of every task are visible together."""
+    rows = _read(os.path.join(results_dir, "summary.csv"))
+    alphas = sorted({r["alpha"] for r in rows if r["task"] == "task1"}, key=float)
+    if not alphas:
+        return
+    series = [("task1", "Task 1: vehicles, own encoder", BLUE),
+              ("task2", "Task 2: animals, frozen vehicle encoder", ORANGE),
+              ("upper_animal", "Upper bound: animals, encoder trained on animals", AQUA)]
+    fig, ax = plt.subplots(figsize=(8, 5.4))
+    xs = list(range(len(alphas)))
+    for task, label, color in series:
+        for split, style, marker, fill in (("test", "-", "o", color), ("train", (0, (5, 3)), "o", "white")):
+            pts = [_get(rows, task, split, a) for a in alphas]
+            if not all(pts):
+                continue
+            ax.plot(xs, [float(r["accuracy"]) for r in pts], linestyle=style, color=color,
+                    marker=marker, markerfacecolor=fill, markeredgecolor=color,
+                    linewidth=2 if split == "test" else 1.6,
+                    label=f"{label}, {'test' if split == 'test' else 'train'}")
+    refs = []
+    lower = _get(rows, "lower_random", "test")
+    if lower:
+        refs.append((float(lower["accuracy"]), "lower bound: random frozen encoder, animals"))
+    refs += [(25.0, "chance, 4 vehicle classes"), (100 / 6, "chance, 6 animal classes")]
+    for value, text in refs:
+        ax.axhline(value, color=MUTED, linestyle=":", linewidth=1.3)
+        ax.annotate(f"{text}: {value:.1f} %", (len(alphas) - 1, value), xytext=(0, 3),
+                    textcoords="offset points", color=MUTED, ha="right", va="bottom", fontsize=8)
+    _alpha_axis(ax, alphas)
+    ax.set_ylabel("Classification accuracy (%)")
+    ax.set_ylim(10, 102)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.24), ncol=2, fontsize=8)
+    _save(fig, os.path.join(out, "classification_accuracy_train_test.png"))
+
+
 def plot_decoder_comparison(results_dir, out):
     rows = _read(os.path.join(results_dir, "decoder_comparison.csv"))
     if not rows:
@@ -223,6 +263,7 @@ def make_all_plots(results_dir):
     out = os.path.join(results_dir, "plots")
     os.makedirs(out, exist_ok=True)
     plot_summary(results_dir, out)
+    plot_accuracy_train_test(results_dir, out)
     plot_decoder_comparison(results_dir, out)
     plot_curves(results_dir, out)
 
